@@ -31,6 +31,7 @@ def check(url):
         try:
             r=requests.get(cfg('PAGESPEED_API_URL'),params={'url':url,'key':cfg('PAGESPEED_API_KEY'),'strategy':cfg('TEST_STRATEGY'),'category':cfg('TEST_CATEGORY'),'locale':cfg('TEST_LOCALE')},timeout=float(cfg('API_TIMEOUT_SECONDS')))
             result=parse(r.json()) if r.ok else 'UNKNOWN: API HTTP '+str(r.status_code)
+        except requests.Timeout: result='UNKNOWN: API request timeout'
         except (requests.RequestException,ValueError): result='UNKNOWN: request failed'
         if not result.startswith('UNKNOWN'): return result
         if attempt<int(cfg('MAX_RETRIES')): time.sleep(float(cfg('RETRY_DELAY_SECONDS')))
@@ -47,7 +48,7 @@ def targets():
 
 def send(target,message):
     try:
-        r=requests.post(cfg('FONNTE_API_URL'),headers={'Authorization':cfg('FONNTE_TOKEN')},data={'target':target,'message':message,'countryCode':cfg('FONNTE_COUNTRY_CODE'),'delay':cfg('FONNTE_DELAY'),'connectOnly':'true'},timeout=float(cfg('FONNTE_TIMEOUT_SECONDS')))
+        r=requests.post(cfg('FONNTE_API_URL'),headers={'Authorization':cfg('FONNTE_TOKEN')},data={'target':target,'message':message,'countryCode':cfg('FONNTE_COUNTRY_CODE'),'delay':cfg('FONNTE_DELAY'),'connectOnly':'true','preview':str(flag('FONNTE_LINK_PREVIEW')).lower()},timeout=float(cfg('FONNTE_TIMEOUT_SECONDS')))
         return r.ok and r.json().get('status') is True
     except (requests.RequestException,ValueError): return False
 
@@ -56,12 +57,73 @@ def should_alert(old,new):
     enabled=flag('ALERT_ON_SYSTEM_ERROR') if new.startswith('UNKNOWN') else flag('ALERT_ON_ERROR')
     return enabled and (old!=new or not flag('SUPPRESS_DUPLICATE_ALERTS'))
 
+from http import HTTPStatus
+
+def stamp(now):
+    return now.strftime('%d %b %Y, %H:%M %Z')
+
+def label(status):
+    if status == 'PASS': return 'Passed'
+    if not status: return 'Not checked'
+    if status.startswith('UNKNOWN'): return 'Inconclusive'
+    if status.startswith('HTTP ') and status[5:].isdigit():
+        try: return f'{status[5:]} {HTTPStatus(int(status[5:])).phrase}'
+        except ValueError: return status
+    return status
+
+def action(status):
+    return {
+        'HTTP 401':'Review authentication requirements.',
+        'HTTP 403':'Review firewall, WAF, and CDN access restrictions.',
+        'HTTP 404':'Verify URL availability and routing configuration.',
+        'HTTP 429':'Review rate-limiting configurations.',
+        'HTTP 500':'Investigate internal server errors.',
+        'HTTP 502':'Review upstream server connectivity.',
+        'HTTP 503':'Check server availability and capacity.',
+        'HTTP 504':'Investigate upstream server response time.'
+    }.get(status, 'Review HTTP response and server access logs.')
+
+def header(icon, subtitle):
+    return f"{icon} *{cfg('NOTIFICATION_TITLE')}*\n_{subtitle}_\n"
+
+def alert_message(client,url,old,new,now):
+    details=f"\n*Client:* {client}\n*URL:* {url}\n*Previous Status:* {label(old)}\n*Current Status:* {label(new)}"
+    if new == 'PASS':
+        system=bool(old and old.startswith('UNKNOWN'))
+        msg=header('✅','Monitoring Check Restored' if system else 'Website Access Restored')+details
+        msg+=f"\n*Recovered at:* {stamp(now)}\n\nThe PageSpeed Insights HTTP audit passed. "
+        msg+='The previous check was inconclusive, not a confirmed outage.' if system else 'No immediate action is required based on this check.'
+    elif new.startswith('UNKNOWN'):
+        msg=header('⚠️','Monitoring Execution Issue')+details
+        msg+=f"\n*Reason:* {new.partition(': ')[2]}\n*Retry Attempts:* {cfg('MAX_RETRIES')}\n*Detected at:* {stamp(now)}\n\nWebsite access could not be confirmed.\n\n*Recommended Action*\nReview API response and monitoring execution logs."
+    else:
+        msg=header('🚨','HTTP Error Detected')+details
+        msg+=f"\n*Detected at:* {stamp(now)}\n\n*Potential Impact*\nThe PageSpeed Insights fetch encountered an HTTP error. Search crawler access may be affected; verify separately.\n\n*Recommended Action*\n{action(new)}"
+    return msg+'\n\n_Source: Google PageSpeed Insights / Lighthouse_'
+
+def summary_message(rows,now):
+    passed=sum(r[2]=='PASS' for r in rows)
+    unknown=sum(r[2].startswith('UNKNOWN') for r in rows)
+    failed=len(rows)-passed-unknown
+    groups={}
+    for client,url,status in rows: groups.setdefault(client,[]).append((url,status))
+    rate=f'{passed/len(rows):.2%}' if rows else 'N/A'
+    msg=header('📊','Daily Monitoring Summary')+f"\n*Date:* {stamp(now)}\n\n*Monitoring Overview*\n• Total Clients: {len(groups)}\n• Monitored URLs: {len(rows)}\n• Successful: {passed}\n• Failed: {failed}\n• Inconclusive: {unknown}\n• Success Rate: {rate}\n\n*Monitoring Details*"
+    for client,items in groups.items():
+        msg+=f'\n\n*{client}*'
+        for url,status in items:
+            icon='🟢' if status=='PASS' else '🟡' if status.startswith('UNKNOWN') else '🔴'
+            msg+=f'\n{icon} {label(status)}\n{url}'
+    msg+='\n\n*Action Required*\n'
+    msg+=('Investigate flagged HTTP errors and inconclusive checks.' if failed or unknown else 'No issues detected in this check.')
+    return msg+'\n\n_Source: Google PageSpeed Insights / Lighthouse_'
+
 def main():
     recipients=targets(); clients=json.loads(cfg('MONITOR_URLS')); now=datetime.now(ZoneInfo(cfg('TIMEZONE')))
     state=json.loads(STATE.read_text()) if STATE.exists() else {}
     mode=os.environ['RUN_MODE']; manual=os.environ['GITHUB_EVENT_NAME']=='workflow_dispatch'
     if mode=='notification_test':
-        results=[send(t,cfg('NOTIFICATION_TITLE')+'\nNotification test (no website check).') for t in recipients]
+        results=[send(t,header('✅','Notification Test')+f'\nFonnte notification accepted for testing. No website check performed.\n*Time:* {stamp(now)}') for t in recipients]
         if not all(results): raise SystemExit('Notification test failed for one or more recipients')
         print('Notification test accepted'); return
     due=manual or now.timestamp()-state.get('last_run',0)>=float(cfg('MONITOR_INTERVAL_HOURS'))*3600
@@ -69,13 +131,13 @@ def main():
     rows=[]; errors=False; alerts=state.setdefault('alerts',{})
     for client in clients:
         for url in client['urls']:
-            result=check(url); rows.append(f"{client['client']} | {url}\n{result}")
+            result=check(url); rows.append((client['client'],url,result))
             print(f'URL #{len(rows)}: {result}')
             for target in recipients:
                 k=hashlib.sha256(json.dumps([target,client['client'],url]).encode()).hexdigest()
                 old=alerts.get(k)
                 if should_alert(old,result):
-                    msg=f"{cfg('NOTIFICATION_TITLE')}\n{client['client']}\n{url}\nPrevious: {old or 'Not checked'}\nCurrent: {result}\nSource: PageSpeed Insights / Lighthouse\n{now.isoformat(timespec='minutes')}"
+                    msg=alert_message(client['client'],url,old,result,datetime.now(now.tzinfo))
                     if not send(target,msg): errors=True; continue
                 alerts[k]=result
     summary_due=flag('ENABLE_DAILY_SUMMARY') and now.strftime('%H:%M')>=cfg('DAILY_SUMMARY_TIME')
@@ -84,7 +146,7 @@ def main():
         for target,channel in recipients.items():
             k=hashlib.sha256(target.encode()).hexdigest()
             if channel=='GROUP' and summaries.get(k)!=str(now.date()):
-                if send(target,cfg('NOTIFICATION_TITLE')+'\nDaily summary\n'+'\n'.join(rows)): summaries[k]=str(now.date())
+                if send(target,summary_message(rows,datetime.now(now.tzinfo))): summaries[k]=str(now.date())
                 else: errors=True
     if not errors: state['last_run']=now.timestamp()
     STATE.write_text(json.dumps(state,indent=2)+'\n')
