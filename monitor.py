@@ -101,14 +101,14 @@ def alert_message(client,url,old,new,now):
         msg+=f"\n*Detected at:* {stamp(now)}\n\n*Potential Impact*\nThe PageSpeed Insights fetch encountered an HTTP error. Search crawler access may be affected; verify separately.\n\n*Recommended Action*\n{action(new)}"
     return msg+'\n\n_Source: Google PageSpeed Insights / Lighthouse_'
 
-def summary_message(rows,now):
+def summary_message(rows,now,manual=False):
     passed=sum(r[2]=='PASS' for r in rows)
     unknown=sum(r[2].startswith('UNKNOWN') for r in rows)
     failed=len(rows)-passed-unknown
     groups={}
     for client,url,status in rows: groups.setdefault(client,[]).append((url,status))
     rate=f'{passed/len(rows):.2%}' if rows else 'N/A'
-    msg=header('📊','Daily Monitoring Summary')+f"\n*Date:* {stamp(now)}\n\n*Monitoring Overview*\n• Total Clients: {len(groups)}\n• Monitored URLs: {len(rows)}\n• Successful: {passed}\n• Failed: {failed}\n• Inconclusive: {unknown}\n• Success Rate: {rate}\n\n*Monitoring Details*"
+    msg=header('📊','Manual Monitoring Summary' if manual else 'Daily Monitoring Summary')+f"\n*Date:* {stamp(now)}\n\n*Monitoring Overview*\n• Total Clients: {len(groups)}\n• Monitored URLs: {len(rows)}\n• Successful: {passed}\n• Failed: {failed}\n• Inconclusive: {unknown}\n• Success Rate: {rate}\n\n*Monitoring Details*"
     for client,items in groups.items():
         msg+=f'\n\n*{client}*'
         for url,status in items:
@@ -141,13 +141,17 @@ def main():
                     if not send(target,msg): errors=True; continue
                 alerts[k]=result
     summary_due=flag('ENABLE_DAILY_SUMMARY') and now.strftime('%H:%M')>=cfg('DAILY_SUMMARY_TIME')
-    if summary_due:
+    if manual or summary_due:
         summaries=state.setdefault('summaries',{})
         for target,channel in recipients.items():
             k=hashlib.sha256(target.encode()).hexdigest()
-            if channel=='GROUP' and summaries.get(k)!=str(now.date()):
-                if send(target,summary_message(rows,datetime.now(now.tzinfo))): summaries[k]=str(now.date())
+            daily_pending=summary_due and channel=='GROUP' and summaries.get(k)!=str(now.date())
+            if manual or daily_pending:
+                if send(target,summary_message(rows,datetime.now(now.tzinfo),manual=manual)):
+                    print(f'{channel}: monitoring summary accepted')
+                    if daily_pending: summaries[k]=str(now.date())
                 else: errors=True
+    print(f'Monitoring completed: {len(rows)} URLs; {sum(r[2]=="PASS" for r in rows)} passed; {sum(r[2].startswith("UNKNOWN") for r in rows)} inconclusive')
     if not errors: state['last_run']=now.timestamp()
     STATE.write_text(json.dumps(state,indent=2)+'\n')
     if errors: raise SystemExit('One or more notifications failed; will retry on next trigger')

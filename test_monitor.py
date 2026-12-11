@@ -40,3 +40,19 @@ class MessageTests(unittest.TestCase):
         post.return_value.json.return_value={'status':True}
         self.assertTrue(monitor.send('dummy','message'))
         self.assertEqual(post.call_args.kwargs['data']['preview'],'false')
+
+class ManualRunTests(unittest.TestCase):
+    def test_manual_always_reports_unchanged_results(self):
+        import tempfile, json, hashlib
+        from pathlib import Path
+        from datetime import datetime
+        from zoneinfo import ZoneInfo
+        env={'MONITOR_URLS':'[{"client":"Test","urls":["url"]}]','TIMEZONE':'Asia/Jakarta','RUN_MODE':'monitor','GITHUB_EVENT_NAME':'workflow_dispatch','ALERT_ON_ERROR':'true','ALERT_ON_RECOVERY':'true','ALERT_ON_SYSTEM_ERROR':'true','SUPPRESS_DUPLICATE_ALERTS':'true','ENABLE_DAILY_SUMMARY':'true','DAILY_SUMMARY_TIME':'00:00','NOTIFICATION_TITLE':'Test'}
+        recipients={'group':'GROUP','person':'PERSONAL'}
+        with tempfile.TemporaryDirectory() as tmp:
+            state=Path(tmp)/'state.json'
+            state.write_text(json.dumps({'alerts':{hashlib.sha256(json.dumps([t,'Test','url']).encode()).hexdigest():'HTTP 403' for t in recipients},'summaries':{hashlib.sha256(b'group').hexdigest():str(datetime.now(ZoneInfo('Asia/Jakarta')).date())}}))
+            with patch.dict('os.environ',env),patch.object(monitor,'STATE',state),patch.object(monitor,'targets',return_value=recipients),patch.object(monitor,'check',return_value='HTTP 403'),patch.object(monitor,'send',return_value=True) as send:
+                monitor.main()
+                self.assertEqual(send.call_count,2)
+                self.assertTrue(all('Manual Monitoring Summary' in c.args[1] for c in send.call_args_list))

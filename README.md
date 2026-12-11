@@ -51,3 +51,6 @@ Referensi: https://developers.google.com/speed/docs/insights/v5/reference/pagesp
 
 ## Upgrade v1.1
 Replace monitor.py, test_monitor.py, .github/workflows/monitor.yml and README.md. Keep state.json and existing Secrets. Add required FONNTE_LINK_PREVIEW=false; set NOTIFICATION_TITLE to MEDIAN | WEBSITE MONITORING if desired. Message templates are English, use configured timezone, and distinguish monitoring recovery from HTTP recovery. Daily summary reflects latest run, not aggregated daily history. Link previews controlled by Fonnte API; verify actual WhatsApp delivery.
+
+## v1.2
+Manual `monitor` runs always send a monitoring summary to all enabled recipients, even when statuses have not changed. Scheduled runs retain duplicate alert suppression and group-only daily summaries. No additional secrets are required. A manual report sent after the daily summary time also satisfies a pending daily group report.
