@@ -1,0 +1,71 @@
+name: Google Fetch Monitor
+on:
+  schedule:
+    - cron: '7,22,37,52 * * * *'
+  workflow_dispatch:
+    inputs:
+      mode:
+        type: choice
+        options:
+          - monitor
+          - notification_test
+        default: monitor
+permissions:
+  contents: write
+concurrency:
+  group: fetch-monitor-state
+  cancel-in-progress: false
+jobs:
+  monitor:
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: pip install -r requirements.txt
+      - run: python -m unittest -v
+      - name: Monitor
+        run: python monitor.py
+        env:
+          RUN_MODE: ${{ inputs.mode || 'monitor' }}
+          PAGESPEED_API_KEY: ${{ secrets.PAGESPEED_API_KEY }}
+          PAGESPEED_API_URL: ${{ secrets.PAGESPEED_API_URL }}
+          FONNTE_TOKEN: ${{ secrets.FONNTE_TOKEN }}
+          FONNTE_API_URL: ${{ secrets.FONNTE_API_URL }}
+          MONITOR_URLS: ${{ secrets.MONITOR_URLS }}
+          TEST_STRATEGY: ${{ secrets.TEST_STRATEGY }}
+          TEST_CATEGORY: ${{ secrets.TEST_CATEGORY }}
+          TEST_LOCALE: ${{ secrets.TEST_LOCALE }}
+          FONNTE_GROUP_TARGETS: ${{ secrets.FONNTE_GROUP_TARGETS }}
+          FONNTE_PERSONAL_TARGETS: ${{ secrets.FONNTE_PERSONAL_TARGETS }}
+          FONNTE_COUNTRY_CODE: ${{ secrets.FONNTE_COUNTRY_CODE }}
+          FONNTE_DELAY: ${{ secrets.FONNTE_DELAY }}
+          ENABLE_GROUP_NOTIFICATION: ${{ secrets.ENABLE_GROUP_NOTIFICATION }}
+          ENABLE_PERSONAL_NOTIFICATION: ${{ secrets.ENABLE_PERSONAL_NOTIFICATION }}
+          NOTIFICATION_TITLE: ${{ secrets.NOTIFICATION_TITLE }}
+          MONITOR_INTERVAL_HOURS: ${{ secrets.MONITOR_INTERVAL_HOURS }}
+          MAX_RETRIES: ${{ secrets.MAX_RETRIES }}
+          RETRY_DELAY_SECONDS: ${{ secrets.RETRY_DELAY_SECONDS }}
+          API_TIMEOUT_SECONDS: ${{ secrets.API_TIMEOUT_SECONDS }}
+          FONNTE_TIMEOUT_SECONDS: ${{ secrets.FONNTE_TIMEOUT_SECONDS }}
+          ALERT_ON_ERROR: ${{ secrets.ALERT_ON_ERROR }}
+          ALERT_ON_RECOVERY: ${{ secrets.ALERT_ON_RECOVERY }}
+          ALERT_ON_SYSTEM_ERROR: ${{ secrets.ALERT_ON_SYSTEM_ERROR }}
+          ENABLE_DAILY_SUMMARY: ${{ secrets.ENABLE_DAILY_SUMMARY }}
+          DAILY_SUMMARY_TIME: ${{ secrets.DAILY_SUMMARY_TIME }}
+          TIMEZONE: ${{ secrets.TIMEZONE }}
+          SUPPRESS_DUPLICATE_ALERTS: ${{ secrets.SUPPRESS_DUPLICATE_ALERTS }}
+      - name: Persist state
+        if: always()
+        run: |
+          if [ -f state.json ]; then
+            git config user.name 'github-actions[bot]'
+            git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+            git add state.json
+            if ! git diff --cached --quiet; then
+              git commit -m 'Update monitoring state'
+              git push
+            fi
+          fi
