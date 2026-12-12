@@ -9,6 +9,7 @@ on:
         options:
           - monitor
           - notification_test
+          - scheduled_monitor
         default: monitor
 permissions:
   contents: write
