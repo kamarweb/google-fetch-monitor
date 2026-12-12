@@ -121,7 +121,7 @@ def summary_message(rows,now,manual=False):
 def main():
     recipients=targets(); clients=json.loads(cfg('MONITOR_URLS')); now=datetime.now(ZoneInfo(cfg('TIMEZONE')))
     state=json.loads(STATE.read_text()) if STATE.exists() else {}
-    mode=os.environ['RUN_MODE']; manual=os.environ['GITHUB_EVENT_NAME']=='workflow_dispatch'
+    mode=os.environ['RUN_MODE']; manual=os.environ['GITHUB_EVENT_NAME']=='workflow_dispatch' and mode=='monitor'
     if mode=='notification_test':
         results=[send(t,header('✅','Notification Test')+f'\nFonnte notification accepted for testing. No website check performed.\n*Time:* {stamp(now)}') for t in recipients]
         if not all(results): raise SystemExit('Notification test failed for one or more recipients')
